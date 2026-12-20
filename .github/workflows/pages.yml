@@ -1,0 +1,49 @@
+# Publie le site Cap :
+#   - la branche main (version principale) à la racine : https://amauryguilbaud.github.io/cap-site/
+#   - la branche test (version d'essai) dans /test/   : https://amauryguilbaud.github.io/cap-site/test/
+# Se lance à chaque mise à jour de main, ou à la demande (après une mise à jour de test).
+name: Publier Cap
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: false
+jobs:
+  publier:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deploiement.outputs.page_url }}
+    steps:
+      - name: Version principale (main)
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: site
+      - name: Version d'essai (test)
+        uses: actions/checkout@v4
+        with:
+          ref: test
+          path: essai
+        continue-on-error: true
+      - name: Assembler
+        run: |
+          rm -rf site/.git site/.github
+          if [ -f essai/index.html ]; then
+            mkdir -p site/test
+            cp essai/index.html essai/*.png essai/manifest.webmanifest site/test/
+            sed -i 's/"short_name": "Cap"/"short_name": "Cap test"/; s/"name": "Cap · /"name": "Cap test · /' site/test/manifest.webmanifest
+          fi
+          find site -type f | sort
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deploiement
+        uses: actions/deploy-pages@v4
