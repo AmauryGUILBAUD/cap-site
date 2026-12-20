@@ -128,7 +128,7 @@ h2.sec { font-size: 12px; text-transform: uppercase; letter-spacing: .07em; colo
 .iconbtn:disabled { opacity: .35; cursor: default; }
 .iconbtn.sm { width: 32px; height: 32px; font-size: 14px; border-radius: 9px; }
 .linkbtn { border: 0; background: none; color: var(--accent); padding: 4px 2px; font-size: 14px; font-weight: 500; }
-input[type=text], input[type=number], input[type=date], input[type=search], select, textarea {
+input[type=text], input[type=number], input[type=date], input[type=search], input[type=password], select, textarea {
   border: 1px solid var(--border); background: var(--surface-1); border-radius: 10px; padding: 9px 11px; font-size: 16px; width: 100%; min-width: 0;
 }
 textarea { resize: vertical; min-height: 84px; line-height: 1.45; }
@@ -464,7 +464,7 @@ const DEFAULT_RULES = () => [
   { kw: "basic fit|basic-fit|fitness|decathlon|on air|keep cool|neoness|piscine|urban soccer|padel", cat: "sport" },
   { kw: "cinema|ugc|pathe|fnac|steam|playstation|concert|ticketmaster|musee", cat: "loisirs" },
   { kw: "zara|h&m|uniqlo|amazon|cdiscount|ikea|vinted|sephora", cat: "shopping" },
-  { kw: "revolut|trade republic|top up|topup|virement interne|transfer to|transfer from|vir inst vers moi", cat: "interne" },
+  { kw: "revolut|trade republic|top up|topup|virement interne|transfer to|transfer from|exchanged to|exchanged from|vir inst vers moi", cat: "interne" },
   { kw: "livret|epargne|virement vers", cat: "epargne" },
   { kw: "salaire|paie|caf |remboursement|virement de|prime", cat: "revenus" }
 ];
@@ -1950,7 +1950,7 @@ function sConnect() {
 
   <div class="card pad-lg"><div class="conn"><div class="logo">⚡️</div><div>
     <div class="row wrap"><h3>Apple Santé · mise à jour automatique chaque soir (Raccourci iPhone)</h3><span class="pill">Automatique</span></div>
-    <div class="muted small">Un Raccourci lit tes données du jour dans Santé et les copie. Tu les colles ici en un geste. Tu peux programmer le Raccourci chaque soir (Raccourcis › Automatisation › Heure de la journée).</div>
+    <div class="muted small">Un Raccourci lit tes pas, ton cœur et ton poids du jour dans Santé, puis ouvre Cap qui les importe tout seul. Programmé chaque soir, il n'y a plus rien à faire.</div>
     <details class="tbl" style="margin-top:10px"><summary>Créer le Raccourci (5 minutes, une seule fois)</summary>
       <ol class="steps">
         <li>Ouvre l'app <b>Raccourcis</b> › <b>+</b> › nomme-le « Cap – Santé ».</li>
