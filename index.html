@@ -523,16 +523,25 @@ function migrate(d) {
   }
   return d;
 }
-let saveT;
+let saveT, dirty = false;
 function save() {
-  clearTimeout(saveT);
+  clearTimeout(saveT); dirty = true;
   saveT = setTimeout(() => {
-    try { localStorage.setItem(KEY, JSON.stringify(S)); }
+    try { localStorage.setItem(KEY, JSON.stringify(S)); dirty = false; }
     catch (e) { if (!Cloud.ready) toast("Stockage plein : exporte tes données puis allège l'historique."); }
-    cloudSchedule(); ghSchedule();
+    cloudSchedule();
+    if (GH.ready) { if (Cloud.status === "ok") setSync("pending"); ghSchedule(); }
   }, 120);
 }
-function flushSave() { clearTimeout(saveT); try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} cloudSchedule(0); }
+function flushSave() { clearTimeout(saveT); if (dirty) { try { localStorage.setItem(KEY, JSON.stringify(S)); dirty = false; } catch (e) {} } cloudSchedule(0); }
+// plusieurs onglets ou fenêtres ouverts (ex. Safari + lien d'un Raccourci) : chacun reste à jour, aucun n'écrase l'autre avec une copie ancienne
+addEventListener("storage", e => {
+  if (e.key === KEY && e.newValue && !dirty) {
+    try { S = migrate(JSON.parse(e.newValue)); } catch (_) { return; }
+    if (!document.activeElement || !document.activeElement.matches("input,textarea,select")) { const y = scrollY; render(); scrollTo(0, y); }
+  }
+  if (e.key === "cap.github" && typeof GH !== "undefined" && GH.ready) { const c = ghLoadCfg(); if (c && c.k) GH.cfg = c; }
+});
 
 /* ---------------------------------------------------------------- Synchronisation en ligne
    Quand la page est ouverte sur claude.ai (ordinateur ou app iPhone), les données sont
@@ -560,7 +569,7 @@ function joinDocs(docs) {
 }
 function setSync(st) { Cloud.status = st; if (st === "ok") Cloud.at = new Date(); $$("#syncState,[data-sync]").forEach(el => el.textContent = syncLabel()); }
 function syncLabel() {
-  return ({ local: "💾 Enregistré sur cet appareil", sync: "⏳ Synchronisation…", ok: GH.ready ? "🔒 Synchronisé et chiffré" : "☁️ Synchronisé sur tous tes appareils", err: "⚠️ Hors ligne · enregistré sur cet appareil", full: "⚠️ Espace en ligne plein", badpass: "⚠️ Mot de passe de synchro incorrect", badtoken: "⚠️ Jeton GitHub refusé ou expiré", norepo: "⚠️ Dépôt GitHub introuvable" })[Cloud.status] || "";
+  return ({ local: "💾 Enregistré sur cet appareil", sync: "⏳ Synchronisation…", ok: GH.ready ? `🔒 Synchronisé${Cloud.at ? " à " + Cloud.at.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" }) : ""}` : "☁️ Synchronisé sur tous tes appareils", pending: "⏳ Envoi en cours…", err: "⚠️ Hors ligne · enregistré sur cet appareil", full: "⚠️ Espace en ligne plein", badpass: "⚠️ Mot de passe de synchro incorrect", badtoken: "⚠️ Jeton GitHub refusé ou expiré", norepo: "⚠️ Dépôt GitHub introuvable" })[Cloud.status] || "";
 }
 function freshCollection(col, ms = 15000) { // première lecture confirmée par le serveur (pas une copie en cache)
   return new Promise((res, rej) => {
@@ -628,7 +637,13 @@ async function cloudRefresh() { // en revenant sur l'appli : récupère ce qui a
     setSync("ok");
   } catch (e) { setSync("err"); }
 }
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { cloudRefresh(); if (GH.ready) ghSync(); lockCheck(); } else { flushSave(); Lock.hiddenAt = Date.now(); } });
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") { cloudRefresh(); if (GH.ready) ghSync(); lockCheck(); }
+  else { flushSave(); Lock.hiddenAt = Date.now(); if (GH.ready) { clearTimeout(GH.t); ghSync(); } } // on envoie tout de suite en quittant l'appli
+});
+addEventListener("focus", () => { if (GH.ready && !GH.busy) ghSync(); });
+addEventListener("online", () => { if (GH.ready) ghSync(); });
+setInterval(() => { if (GH.ready && !GH.busy && document.visibilityState === "visible") ghSync(); }, 30000); // récupère ce qui a été saisi sur l'autre appareil
 addEventListener("pagehide", flushSave);
 
 /* ---------------------------------------------------------------- Synchronisation GitHub (site perso)
@@ -710,7 +725,7 @@ async function ghInit() {
   Cloud.status = "sync"; GH.ready = true;
   await ghSync();
 }
-function ghSchedule(ms = 2500) { if (!GH.ready) return; clearTimeout(GH.t); GH.t = setTimeout(ghSync, ms); }
+function ghSchedule(ms = 700) { if (!GH.ready) return; clearTimeout(GH.t); GH.t = setTimeout(ghSync, ms); }
 const ser = m => JSON.stringify([...m].sort((a, b) => a[0] < b[0] ? -1 : 1));
 async function ghSync() {
   if (!GH.ready) return;
@@ -739,8 +754,9 @@ async function ghSync() {
       } catch (e) { if (e.status === 409 || e.status === 422) continue; throw e; } // écrit entre-temps par l'autre appareil : on recommence
     }
     setSync("ok");
+    const cb = GH.onDone; GH.onDone = null; cb && cb(true);
   } catch (e) {
-    console.warn("github", e);
+    console.warn("github", e); const cb = GH.onDone; GH.onDone = null; cb && cb(false);
     setSync(e.name === "OperationError" ? "badpass" : e.status === 401 || e.status === 403 ? "badtoken" : e.status === 404 ? "norepo" : "err");
   } finally { GH.busy = false; if (GH.again) ghSchedule(800); }
 }
@@ -1244,6 +1260,12 @@ addEventListener("resize", () => { if (Math.abs(innerWidth - lastW) < 30) return
 let curDate = today();
 const APP_URL = "https://claude.ai/artifact/4SXZrKgzfw3CKWQTmQGx2D";
 const SITE_URL = !IN_ART && location.protocol === "https:" ? location.origin + location.pathname : "https://amauryguilbaud.github.io/cap-site/";
+function syncBanner() {
+  if (IN_ART) return sessionStorage.getItem("cap.artnote") ? "" : `<div class="banner" role="status"><span class="bi">ℹ️</span><div class="grow"><b>Ton appli principale est sur ton site</b><div class="small muted">Les saisies faites ici (version Claude) restent séparées de celles de <a href="${SITE_URL}" target="_blank" rel="noopener">ton site Cap</a>. Pour tout retrouver au même endroit, utilise le site sur l'ordinateur et sur l'iPhone.</div></div><button class="iconbtn sm" data-a="artnote" aria-label="Masquer">✕</button></div>`;
+  if (GH.ready) return ["badpass", "badtoken", "norepo", "err"].includes(Cloud.status) ? `<div class="banner warn" role="alert"><span class="bi">⚠️</span><div class="grow"><b>Synchronisation en pause</b><div class="small muted">${esc(syncLabel())}. Tes saisies restent enregistrées sur cet appareil et partiront dès que ce sera réglé.</div></div><button class="btn sm ghost" data-a="go" data-v="settings" data-s="connect">Régler</button></div>` : "";
+  if (location.protocol !== "https:") return "";
+  return `<div class="banner warn" role="alert"><span class="bi">📵</span><div class="grow"><b>Cet appareil n'est pas synchronisé</b><div class="small muted">Tes saisies restent ici et n'apparaîtront pas sur tes autres appareils. Sur iPhone, l'icône de l'écran d'accueil et Safari se règlent chacun une fois.</div></div><button class="btn sm" data-a="go" data-v="settings" data-s="connect">Synchroniser</button></div>`;
+}
 function remindBanner(isT, planned) {
   const rh = S.settings.remindHour;
   if (!isT || rh == null || new Date().getHours() < rh) return "";
@@ -1270,6 +1292,7 @@ function vToday() {
       ${isT ? "" : `<button class="btn sm ghost" data-a="day" data-v="0">Aujourd'hui</button>`}
     </div>
   </div>
+  ${syncBanner()}
   ${remindBanner(isT, planned)}
   ${isT ? budgetBanner() : ""}
   <div class="g today-grid">
@@ -1906,7 +1929,9 @@ function syncCard() {
   if (GH.ready) return `<div class="card pad-lg"><div class="conn"><div class="logo">🔒</div><div>
     <div class="row wrap"><h3>Synchronisation chiffrée (GitHub privé)</h3><span class="pill ${Cloud.status === "ok" ? "ok" : "warn"}" data-sync>${syncLabel()}</span></div>
     <div class="muted small">Dépôt <b>${esc(c.owner)}/${esc(c.repo)}</b> · fichier ${esc(c.path)}. Les données sont chiffrées sur cet appareil avec ton mot de passe avant l'envoi : GitHub ne voit qu'un bloc illisible.</div>
-    <div class="row wrap" style="margin-top:12px"><button class="btn" data-a="ghsync">Synchroniser maintenant</button><button class="btn line" data-a="ghoff" data-confirm="Arrêter la synchro sur cet appareil ?">Déconnecter cet appareil</button></div></div></div></div>`;
+    <div class="row wrap" style="margin-top:12px"><button class="btn" data-a="ghsync">Synchroniser maintenant</button><button class="btn ghost" data-a="ghcode">Copier le code de connexion</button><button class="btn line" data-a="ghoff" data-confirm="Arrêter la synchro sur cet appareil ?">Déconnecter cet appareil</button></div>
+    <input type="text" id="ghCodeOut" readonly hidden style="margin-top:8px" aria-label="Code de connexion">
+    <div class="xs muted" style="margin-top:8px">Le code de connexion permet de régler un autre appareil (ou l'icône de l'écran d'accueil de l'iPhone, qui se règle à part de Safari). Il contient ton jeton GitHub mais pas ton mot de passe : ne le partage pas.</div></div></div></div>`;
   return `<div class="card pad-lg"><div class="conn"><div class="logo">🔒</div><div>
     <div class="row wrap"><h3>Synchronisation chiffrée ordinateur ↔ iPhone</h3><span class="pill">Non activée</span></div>
     <div class="muted small">Tes données sont chiffrées avec un mot de passe que toi seul connais, puis rangées dans ton dépôt GitHub <b>privé</b>. Même GitHub ne peut pas les lire. À faire une fois sur chaque appareil.</div>
@@ -1917,6 +1942,8 @@ function syncCard() {
         <li><b>Permissions</b> › Repository › <b>Contents : Read and write</b>. Rien d'autre.</li>
         <li><b>Generate token</b>, copie-le et colle-le ci-dessous. Garde-le aussi dans tes notes pour le second appareil.</li>
       </ol></details>
+    <div class="hint" style="margin-top:12px;display:block"><b>Déjà activé sur un autre appareil ?</b> Là-bas, touche « Copier le code de connexion », puis colle-le ici : il ne reste que le mot de passe à taper.
+      <div class="row" style="margin-top:8px;gap:8px"><input type="text" id="ghCodeIn" data-a="ghcodein" placeholder="CAP1-…" autocomplete="off" autocapitalize="off" style="flex:1;min-width:0">${location.protocol === "https:" ? `<button class="btn sm ghost" data-a="ghpaste">Coller</button>` : ""}</div></div>
     <div class="form" style="margin-top:12px" id="ghForm">
       <label class="f">Compte GitHub<input type="text" name="owner" value="${esc(c?.owner || "AmauryGUILBAUD")}" autocapitalize="off" autocomplete="off"></label>
       <label class="f">Dépôt privé<input type="text" name="repo" value="${esc(c?.repo || "cap")}" autocapitalize="off" autocomplete="off"></label>
@@ -2054,7 +2081,7 @@ function sData() {
       <div class="muted small">Remplit 13 mois d'habitudes, de santé et d'opérations bancaires fictives pour découvrir les graphiques. Tes vraies saisies sont conservées.</div>
       <div class="row wrap" style="margin-top:12px"><button class="btn ghost" data-a="demo">Charger des données d'exemple</button><button class="btn line" data-a="undemo">Retirer les données d'exemple</button></div></div>
     <div class="card"><div class="card-h"><h3>Réinitialiser</h3></div>
-      <div class="muted small">Efface toutes les données de cet appareil. Pense à exporter d'abord.</div>
+      <div class="muted small">${GH.ready || IN_ART ? "Efface toutes les données, sur tous tes appareils synchronisés." : "Efface toutes les données de cet appareil."} Pense à exporter d'abord.</div>
       <div class="row" style="margin-top:12px"><button class="btn danger" data-a="reset" data-confirm="Tout effacer définitivement ?">Tout effacer</button></div></div>
   </div>`;
 }
@@ -2103,6 +2130,9 @@ const A = {
   "mp-shift": t => { Object.assign(MP, shifted(MP, +t.dataset.v)); txLimit = 60; render(); },
   selh: t => { selHabit = t.dataset.v; const y = scrollY; render(); scrollTo(0, y); },
   print: () => print(),
+  artnote: () => { sessionStorage.setItem("cap.artnote", "1"); render(); },
+  ghcode: async () => { const c = GH.cfg, code = "CAP1-" + btoa(JSON.stringify({ o: c.owner, r: c.repo, t: c.token })); try { await navigator.clipboard.writeText(code); toast("Code copié : colle-le sur l'autre appareil"); } catch (e) { $("#ghCodeOut").value = code; $("#ghCodeOut").hidden = false; $("#ghCodeOut").select(); toast("Copie le code affiché"); } },
+  ghpaste: async () => { try { const t = await navigator.clipboard.readText(); $("#ghCodeIn").value = t; CHANGE.ghcodein($("#ghCodeIn")); } catch (e) { toast("Colle le code dans la case (appui long › Coller)"); $("#ghCodeIn").focus(); } },
   copytxt: async t => { try { await navigator.clipboard.writeText(t.dataset.v); toast("Lien copié"); } catch (e) { const i = document.createElement("textarea"); i.value = t.dataset.v; document.body.appendChild(i); i.select(); try { document.execCommand("copy"); toast("Lien copié"); } catch (_) { toast("Sélectionne le lien puis copie-le"); } i.remove(); } },
   ghconnect: async () => {
     const f = $("#ghForm"), q = n => $(`[name=${n}]`, f).value.trim(), msg = $("#ghMsg");
@@ -2112,7 +2142,7 @@ const A = {
     try { await ghConnect({ owner: q("owner"), repo: q("repo"), token: q("token"), password: $("[name=pass]", f).value }); toast("Synchronisation activée"); render(); }
     catch (e) { GH.ready = false; GH.cfg = null; ghSaveCfg(); msg.textContent = e.name === "OperationError" ? "Mot de passe incorrect pour les données déjà en ligne." : e.status === 401 ? "Jeton refusé : vérifie-le." : e.status === 404 || e.status === 403 ? "Dépôt introuvable ou jeton sans accès à ce dépôt." : "Connexion impossible (" + (e.message || e) + ")."; }
   },
-  ghsync: () => { ghSync(); toast("Synchronisation lancée"); },
+  ghsync: () => { GH.onDone = ok => toast(ok ? "✓ Tout est à jour sur tes appareils" : "⚠️ " + syncLabel()); ghSync(); },
   ghoff: t => { if (!confirmStep(t)) return; ghDisconnect(); render(); toast("Synchronisation arrêtée sur cet appareil"); },
   lockset: async () => { const v = $("#pinIn").value.trim(); if (!/^\d{4,6}$/.test(v)) { toast("Le code doit contenir 4 à 6 chiffres"); return; } const salt = b64(crypto.getRandomValues(new Uint8Array(12))); S.settings.lock = { salt, hash: await sha(salt + v), len: v.length }; sessionStorage.setItem("cap.unlocked", "1"); save(); render(); toast("Code activé"); },
   lockoff: t => { if (!confirmStep(t)) return; delete S.settings.lock; localStorage.removeItem("cap.webauthn"); save(); render(); toast("Code retiré"); },
@@ -2208,7 +2238,7 @@ const A = {
     const rows = [["date", ...hs.map(h => h.name), "score", "note"]].concat(ds.map(d => [d, ...hs.map(h => describe(h, getV(d, h.id)).replace(/^—$/, "")), Math.round((dayScore(d) || 0) * 100), (S.entries[d]._note || "")]));
     download(`forme-habitudes-${today()}.csv`, "\ufeff" + rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\n"), "text/csv");
   },
-  reset: t => { if (!confirmStep(t)) return; S = freshState(); flushSave(); applyTheme(); render(); toast("Toutes les données ont été effacées"); },
+  reset: t => { if (!confirmStep(t)) return; S = freshState(); dirty = true; flushSave(); if (GH.ready) ghSync(); applyTheme(); render(); toast("Toutes les données ont été effacées"); },
   shortpaste: async () => {
     try { const txt = await navigator.clipboard.readText(); $("#shortcutTxt").value = txt; A.shortimport(); }
     catch (e) { toast("Colle le texte dans la zone (appui long › Coller), puis « Importer le texte »"); $("#shortcutTxt").focus(); }
@@ -2223,6 +2253,7 @@ const A = {
   bankcancel: () => { pendingBank = null; $("#bankMap").innerHTML = ""; }
 };
 const CHANGE = {
+  ghcodein: t => { const v = t.value.trim(); if (!v.startsWith("CAP1-")) { if (v) toast("Code non reconnu"); return; } try { const o = JSON.parse(atob(v.slice(5))); const f = $("#ghForm"); $("[name=owner]", f).value = o.o; $("[name=repo]", f).value = o.r; $("[name=token]", f).value = o.t; toast("Code reconnu : tape ton mot de passe"); $("[name=pass]", f).focus(); } catch (e) { toast("Code non reconnu"); } },
   sessminset: t => { const c = structuredClone(getV(curDate, t.dataset.h)); c[+t.dataset.i].min = clamp(Math.round(+t.value || 0), 1, 600); setV(curDate, t.dataset.h, c); render(); },
   numset: t => { const v = parseFloat(String(t.value).replace(",", ".")); setV(curDate, t.dataset.h, isNaN(v) ? 0 : Math.max(0, v)); render(); },
   text: t => { setV(curDate, t.dataset.h, t.value.trim()); render(); },
@@ -2249,7 +2280,7 @@ const CHANGE = {
   stepsgoal: t => { S.settings.stepsGoal = Math.max(1000, parseInt(t.value) || 10000); save(); },
   importjson: async t => {
     const f = t.files[0]; if (!f) return;
-    try { const d = JSON.parse(await f.text()); if (d.version !== 2 && !d.habits) throw 0; S = d.version === 2 ? migrate(d) : (() => { localStorage.setItem("forme.v1", JSON.stringify(d)); localStorage.removeItem(KEY); return load(); })(); flushSave(); applyTheme(); render(); toast("Sauvegarde importée"); }
+    try { const d = JSON.parse(await f.text()); if (d.version !== 2 && !d.habits) throw 0; S = d.version === 2 ? migrate(d) : (() => { localStorage.setItem("forme.v1", JSON.stringify(d)); localStorage.removeItem(KEY); return load(); })(); dirty = true; flushSave(); if (GH.ready) ghSync(); applyTheme(); render(); toast("Sauvegarde importée"); }
     catch (e) { toast("Fichier de sauvegarde non reconnu"); }
   },
   healthfile: t => { if (t.files[0]) importHealthFile(t.files[0]); },
@@ -2731,7 +2762,10 @@ function handleHashAction() {
   } catch (e) { done = "Lien non reconnu"; console.warn(e); }
   if (done == null) return false;
   history.replaceState(null, "", location.pathname + location.search + "#today");
-  setTimeout(() => toast(done), 300);
+  flushSave();
+  const cfg = !IN_ART && ghLoadCfg();
+  setTimeout(() => toast(done + (cfg && cfg.k ? " · envoi…" : IN_ART ? "" : " · ⚠️ cet appareil n'est pas synchronisé")), 300);
+  if (cfg && cfg.k) GH.onDone = ok => setTimeout(() => toast(done + (ok ? " · ✓ synchronisé" : " · ⚠️ pas de réseau, sera envoyé plus tard")), 450);
   return true;
 }
 const ADD_LINKS = () => activeHabits().filter(h => h.type !== "text" && h.type !== "choice").flatMap(h =>
